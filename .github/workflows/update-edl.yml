@@ -1,0 +1,96 @@
+
+name: Update Palo Alto EDL
+
+on:
+  schedule:
+    # Every hour, at 17 minutes past
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-edl:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and validate IP list
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          import ipaddress
+          import sys
+
+          URL = "https://def.cloudymous.com/feed/block.txt"
+          OUTPUT = "block.txt"
+          MIN_COUNT = 100
+          MAX_COUNT = 100000
+
+          req = urllib.request.Request(
+              URL,
+              headers={"User-Agent": "PaloAlto-EDL-Updater"}
+          )
+
+          try:
+              with urllib.request.urlopen(req, timeout=60) as res:
+                  if res.status != 200:
+                      raise RuntimeError(
+                          f"HTTP error: {res.status}"
+                      )
+                  raw = res.read().decode("utf-8-sig")
+          except Exception as e:
+              sys.exit(f"Download failed: {e}")
+
+          ips = set()
+
+          for line in raw.splitlines():
+              line = line.strip()
+
+              if not line or line.startswith("#"):
+                  continue
+
+              try:
+                  net = ipaddress.ip_network(
+                      line, strict=False
+                  )
+
+                  if net.version == 4 and net.is_global:
+                      ips.add(str(net))
+
+              except ValueError:
+                  continue
+
+          count = len(ips)
+
+          print(f"Validated IP count: {count}")
+
+          if count < MIN_COUNT:
+              sys.exit("Too few IPs. Update aborted.")
+
+          if count > MAX_COUNT:
+              sys.exit("Unexpected IP count. Update aborted.")
+
+          with open(OUTPUT, "w", encoding="utf-8") as f:
+              f.write("\n".join(sorted(ips)) + "\n")
+
+          print("EDL file successfully generated.")
+          PY
+
+      - name: Commit updated EDL
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add block.txt
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update EDL IP list"
+            git push
+          else
+            echo "No changes detected."
+          fi
